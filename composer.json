@@ -1,0 +1,35 @@
+{
+    "name": "klickmanufaktur/statamic-cp-asset-access",
+    "description": "Restrict Statamic control panel asset write access by container and folder.",
+    "keywords": [
+        "statamic",
+        "addon",
+        "control-panel",
+        "assets",
+        "permissions"
+    ],
+    "license": "proprietary",
+    "type": "statamic-addon",
+    "autoload": {
+        "psr-4": {
+            "StatamicCpAssetAccess\\": "src"
+        }
+    },
+    "require": {
+        "php": "^8.2",
+        "statamic/cms": "^6.0"
+    },
+    "extra": {
+        "statamic": {
+            "name": "CP Asset Access",
+            "slug": "statamic-cp-asset-access",
+            "description": "Restrict Statamic control panel asset write access by container and folder."
+        },
+        "laravel": {
+            "providers": [
+                "StatamicCpAssetAccess\\ServiceProvider"
+            ]
+        }
+    },
+    "prefer-stable": true
+}
