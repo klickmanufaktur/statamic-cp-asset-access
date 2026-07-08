@@ -4,11 +4,13 @@ namespace StatamicCpAssetAccess\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Statamic\Assets\AssetFolder;
 use Statamic\Contracts\Assets\Asset as AssetContract;
 use Statamic\Contracts\Assets\AssetContainer as AssetContainerContract;
 use Statamic\Contracts\Assets\AssetFolder as AssetFolderContract;
 use Statamic\Facades\Action;
+use Statamic\Facades\Asset;
 use Statamic\Facades\Pattern;
 use Statamic\Facades\Scope;
 use Statamic\Facades\User;
@@ -18,6 +20,7 @@ use Statamic\Query\OrderBy;
 use Statamic\Query\Scopes\Filters\Concerns\QueriesFilters;
 use Statamic\Support\Arr;
 use StatamicCpAssetAccess\Services\AssetNodeAccess;
+use StatamicCpAssetAccess\Support\AssetBrowserTreeCache;
 
 class AssetBrowserTreeController extends CpController
 {
@@ -39,6 +42,37 @@ class AssetBrowserTreeController extends CpController
         if ($request->filled('search') || $request->filled('filters')) {
             return $this->search($request, $assetContainer, $path);
         }
+
+        if ($isAssetPickerRequest && ! $request->filled('refresh')) {
+            $cacheKey = implode(':', [
+                'cp',
+                'asset-browser-tree',
+                AssetBrowserTreeCache::version(),
+                $assetContainer->handle(),
+                $path === '' ? '_' : md5($path),
+                User::current()?->id(),
+                md5(json_encode($this->selectedAssets($request))),
+                $request->string('sort')->toString() ?: $assetContainer->sortField(),
+                $request->string('order')->toString() === 'desc' ? 'desc' : 'asc',
+            ]);
+
+            return response()->json(Cache::remember(
+                $cacheKey,
+                now()->addMinutes(10),
+                fn (): array => $this->treePayload($request, $assetContainer, $path, true),
+            ));
+        }
+
+        return response()->json($this->treePayload($request, $assetContainer, $path, $isAssetPickerRequest));
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function treePayload(Request $request, AssetContainerContract $assetContainer, string $path, bool $isAssetPickerRequest): array
+    {
+        $user = User::current();
+        $container = $assetContainer->handle();
 
         $folder = $assetContainer->assetFolder($this->assetFolderPath($path));
 
@@ -69,9 +103,9 @@ class AssetBrowserTreeController extends CpController
             $assets = $query->get();
         }
 
-        return response()->json([
+        return [
             'data' => $assets
-                ->map(fn (AssetContract $asset): array => $this->assetData($asset))
+                ->map(fn (AssetContract $asset): array => $this->assetData($asset, $isAssetPickerRequest))
                 ->all(),
             'links' => $this->links($assetContainer),
             'meta' => [
@@ -80,13 +114,16 @@ class AssetBrowserTreeController extends CpController
                 'assets_shown' => $assets->count(),
                 'assets_limited' => $totalAssets > $assets->count(),
                 'columns' => [],
-                'folder' => array_merge($this->folderData($folder, $foldersWithChildFolders, $foldersWithAssets), [
+                'folder' => array_merge($this->folderData($folder, $foldersWithChildFolders, $foldersWithAssets, $isAssetPickerRequest), [
                     'folders' => $folders
-                        ->map(fn (AssetFolder $folder): array => $this->folderData($folder, $foldersWithChildFolders, $foldersWithAssets))
+                        ->map(fn (AssetFolder $folder): array => $this->folderData($folder, $foldersWithChildFolders, $foldersWithAssets, $isAssetPickerRequest))
                         ->all(),
                 ]),
+                'preloaded_folders' => $isAssetPickerRequest
+                    ? $this->preloadedFolders($request, $assetContainer, $path, $foldersWithChildFolders, $foldersWithAssets, $sort, $order)
+                    : [],
             ],
-        ]);
+        ];
     }
 
     private function search(Request $request, AssetContainerContract $assetContainer, string $path): JsonResponse
@@ -125,7 +162,7 @@ class AssetBrowserTreeController extends CpController
         return response()->json([
             'data' => $assets
                 ->filter(fn (AssetContract $asset): bool => $this->isAssetPickerRequest($request) || $this->assetAccess->canBrowsePath(User::current(), $assetContainer->handle(), $asset->folder()))
-                ->map(fn (AssetContract $asset): array => $this->assetData($asset))
+                ->map(fn (AssetContract $asset): array => $this->assetData($asset, $this->isAssetPickerRequest($request)))
                 ->values()
                 ->all(),
             'links' => $this->links($assetContainer),
@@ -140,7 +177,7 @@ class AssetBrowserTreeController extends CpController
     /**
      * @return array<string, mixed>
      */
-    private function folderData(AssetFolder $folder, array $foldersWithChildFolders = [], array $foldersWithAssets = []): array
+    private function folderData(AssetFolder $folder, array $foldersWithChildFolders = [], array $foldersWithAssets = [], bool $assetPicker = false): array
     {
         $path = $folder->path();
 
@@ -155,7 +192,7 @@ class AssetBrowserTreeController extends CpController
                 && $this->assetAccess->canManagePath(User::current(), $folder->container()->handle(), $path),
             'can_upload' => User::current()->can('store', [AssetContract::class, $folder->container()])
                 && $this->assetAccess->canManagePath(User::current(), $folder->container()->handle(), $path),
-            'actions' => Action::for($folder, [
+            'actions' => $assetPicker ? [] : Action::for($folder, [
                 'container' => $folder->container()->handle(),
                 'folder' => $path,
             ]),
@@ -203,6 +240,147 @@ class AssetBrowserTreeController extends CpController
             ->all();
     }
 
+    /**
+     * @param  array<string, true>  $foldersWithChildFolders
+     * @param  array<string, true>  $foldersWithAssets
+     * @return array<string, array<string, mixed>>
+     */
+    private function preloadedFolders(Request $request, AssetContainerContract $assetContainer, string $currentPath, array $foldersWithChildFolders, array $foldersWithAssets, string $sort, string $order): array
+    {
+        return collect($this->selectedAssetFolders($request, $assetContainer))
+            ->flatMap(fn (string $folderPath): array => $this->folderBranchPaths($folderPath, $currentPath))
+            ->unique()
+            ->mapWithKeys(fn (string $folderPath): array => [
+                $folderPath => $this->folderContents($assetContainer, $folderPath, $foldersWithChildFolders, $foldersWithAssets, $sort, $order),
+            ])
+            ->all();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function selectedAssets(Request $request): array
+    {
+        return collect(Arr::wrap($request->input('selectedAssets')))
+            ->filter(fn (mixed $id): bool => is_string($id) && $id !== '')
+            ->unique()
+            ->sort()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function selectedAssetFolders(Request $request, AssetContainerContract $assetContainer): array
+    {
+        $container = $assetContainer->handle();
+
+        return collect($this->selectedAssets($request))
+            ->map(function (string $id) use ($container): ?string {
+                $asset = Asset::find($id);
+
+                if ($asset && $asset->container()->handle() === $container) {
+                    return $this->normalizePath($asset->folder());
+                }
+
+                if (! str_starts_with($id, $container.'::')) {
+                    return null;
+                }
+
+                return $this->parentFolderPath($this->normalizePath(substr($id, strlen($container) + 2)));
+            })
+            ->filter()
+            ->unique()
+            ->values()
+            ->all();
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    private function folderBranchPaths(string $folderPath, string $currentPath): array
+    {
+        $folderPath = $this->normalizePath($folderPath);
+        $currentPath = $this->normalizePath($currentPath);
+
+        if ($folderPath === '') {
+            return [];
+        }
+
+        if ($currentPath !== '' && $folderPath !== $currentPath && ! str_starts_with($folderPath, $currentPath.'/')) {
+            return [];
+        }
+
+        $segments = explode('/', $folderPath);
+        $paths = [];
+
+        for ($index = 0; $index < count($segments); $index++) {
+            $path = implode('/', array_slice($segments, 0, $index + 1));
+
+            if ($path !== $currentPath) {
+                $paths[] = $path;
+            }
+        }
+
+        return $paths;
+    }
+
+    /**
+     * @param  array<string, true>  $foldersWithChildFolders
+     * @param  array<string, true>  $foldersWithAssets
+     * @return array<string, mixed>
+     */
+    private function folderContents(AssetContainerContract $assetContainer, string $path, array $foldersWithChildFolders, array $foldersWithAssets, string $sort, string $order): array
+    {
+        $folder = $assetContainer->assetFolder($this->assetFolderPath($path));
+        $sortByMethod = $order === 'desc' ? 'sortByDesc' : 'sortBy';
+
+        $folders = $folder->assetFolders()
+            ->$sortByMethod(
+                fn (AssetFolder $folder): mixed => in_array($sort, ['basename', 'title', 'lastModified', 'size', 'count', 'path'], true)
+                    ? $folder->$sort()
+                    : $folder->basename()
+            )
+            ->values()
+            ->map(fn (AssetFolder $folder): array => $this->treeFolderNode($folder, $foldersWithChildFolders, $foldersWithAssets))
+            ->all();
+
+        $query = (new AssetsIndexQuery($folder->queryAssets(), $assetContainer))->query();
+        $query->orderBy($sort, $order);
+
+        return [
+            'loading' => false,
+            'folders' => $folders,
+            'assets' => $query->get()
+                ->map(fn (AssetContract $asset): array => $this->treeAssetNode($asset))
+                ->all(),
+        ];
+    }
+
+    /**
+     * @param  array<string, true>  $foldersWithChildFolders
+     * @param  array<string, true>  $foldersWithAssets
+     * @return array<string, mixed>
+     */
+    private function treeFolderNode(AssetFolder $folder, array $foldersWithChildFolders, array $foldersWithAssets): array
+    {
+        return array_merge($this->folderData($folder, $foldersWithChildFolders, $foldersWithAssets, true), [
+            'id' => 'folder:'.$folder->path(),
+            'type' => 'folder',
+        ]);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function treeAssetNode(AssetContract $asset): array
+    {
+        return array_merge($this->assetData($asset, true), [
+            'type' => 'asset',
+        ]);
+    }
+
     private function parentFolderPath(string $path): string
     {
         $parent = dirname($path);
@@ -213,7 +391,7 @@ class AssetBrowserTreeController extends CpController
     /**
      * @return array<string, mixed>
      */
-    private function assetData(AssetContract $asset): array
+    private function assetData(AssetContract $asset, bool $assetPicker = false): array
     {
         return [
             'id' => $asset->id(),
@@ -222,7 +400,7 @@ class AssetBrowserTreeController extends CpController
             'extension' => $asset->extension(),
             'url' => $asset->absoluteUrl(),
             'editable' => User::current()->can('edit', $asset),
-            'actions' => Action::for($asset, [
+            'actions' => $assetPicker ? [] : Action::for($asset, [
                 'container' => $asset->container()->handle(),
                 'folder' => $asset->folder(),
             ]),

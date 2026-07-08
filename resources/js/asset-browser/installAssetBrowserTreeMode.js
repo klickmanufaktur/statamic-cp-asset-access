@@ -200,6 +200,7 @@ export function installAssetBrowserTreeMode() {
                                             :can-upload="canUpload"
                                             :restrict-folder-navigation="restrictFolderNavigation"
                                             :asset-picker="assetPicker"
+                                            :preloaded-folders="cpTreeMeta?.preloaded_folders ?? null"
                                             @action-completed="actionCompleted"
                                             @action-started="actionStarted"
                                             @edit="edit"
@@ -209,7 +210,9 @@ export function installAssetBrowserTreeMode() {
                                             @upload-folder="uploadToFolder"
                                             @cancel-creating-folder="creatingFolder = false; creatingFolderError = false"
                                             @prevent-dragging="preventDragging = $event"
+                                            @refresh-listing="refreshAssetTreeListing"
                                             @update:creatingFolderError="creatingFolderError = $event"
+                                            @asset-data-selected="$emit('asset-data-selected', $event)"
                                             @selections-updated="$emit('selections-updated', $event)"
                                         />
 
@@ -255,6 +258,9 @@ export function installAssetBrowserTreeMode() {
                     if (this.mode === 'tree') {
                         return {
                             assetPicker: this.assetPicker ? 1 : undefined,
+                            refresh: this.assetTreeRefreshKey ? 1 : undefined,
+                            _: this.assetTreeRefreshKey || undefined,
+                            selectedAssets: this.assetPicker ? this.selectedAssets : undefined,
                             queryScopes: this.queryScopes,
                             page: undefined,
                             perPage: undefined,
@@ -273,6 +279,8 @@ export function installAssetBrowserTreeMode() {
             data() {
                 return {
                     uploadTargetPath: null,
+                    cpTreeMeta: null,
+                    assetTreeRefreshKey: null,
                 };
             },
             methods: {
@@ -289,6 +297,14 @@ export function installAssetBrowserTreeMode() {
                     this.$nextTick(() => this.$refs.listing?.refresh());
                 },
 
+                listingRequestCompleted(payload) {
+                    this.cpTreeMeta = payload?.response?.data?.meta || {};
+
+                    if (original.methods?.listingRequestCompleted) {
+                        original.methods.listingRequestCompleted.call(this, payload);
+                    }
+                },
+
                 normalizeTreePath(path) {
                     return String(path || '').replace(/^\/+|\/+$/g, '');
                 },
@@ -301,6 +317,11 @@ export function installAssetBrowserTreeMode() {
                 uploadToFolder(path) {
                     this.uploadTargetPath = this.normalizeTreePath(path);
                     this.$nextTick(() => this.$refs.internalUploader?.browse());
+                },
+
+                refreshAssetTreeListing() {
+                    this.assetTreeRefreshKey = Date.now();
+                    this.$nextTick(() => this.$refs.listing?.refresh());
                 },
 
                 uploadCompleted(asset, uploads = []) {
@@ -393,6 +414,7 @@ function installAssetsFieldtypeTreeSelector() {
                                 :asset-picker="true"
                                 allow-selecting-existing-upload
                                 :allow-bulk-actions="false"
+                                @asset-data-selected="assetDataSelected"
                                 @selections-updated="selectionsUpdated"
                                 @edit-asset="toggleAssetSelection"
                                 @initialized="focusSearchInput"
@@ -449,6 +471,66 @@ function installAssetsFieldtypeTreeSelector() {
                 </div>
             </Uploader>
         `,
+        data() {
+            return {
+                ...(originalSelector.data?.call(this) || {}),
+                selectedAssetDataById: {},
+            };
+        },
+        methods: {
+            ...(originalSelector.methods || {}),
+            assetDataSelected(asset) {
+                if (! asset?.id) {
+                    return;
+                }
+
+                this.selectedAssetDataById = {
+                    ...this.selectedAssetDataById,
+                    [asset.id]: this.fieldtypeAssetData(asset),
+                };
+            },
+            toggleAssetSelection(asset) {
+                this.assetDataSelected(asset);
+
+                if (originalSelector.methods?.toggleAssetSelection) {
+                    originalSelector.methods.toggleAssetSelection.call(this, asset);
+                }
+            },
+            select() {
+                const selectedAssets = this.browserSelections
+                    .map((id) => this.selectedAssetDataById[id])
+                    .filter(Boolean);
+
+                this.$emit('selected', selectedAssets.length === this.browserSelections.length
+                    ? { selections: this.browserSelections, assets: selectedAssets }
+                    : this.browserSelections);
+                this.close();
+            },
+            fieldtypeAssetData(asset) {
+                const extension = String(asset.extension || '').toLowerCase();
+                const isSvg = extension === 'svg';
+                const isImage = asset.isImage ?? ['avif', 'gif', 'jpg', 'jpeg', 'png', 'svg', 'webp'].includes(extension);
+
+                return {
+                    id: asset.id,
+                    basename: asset.basename,
+                    reference: asset.reference || asset.id,
+                    extension,
+                    size: asset.size || '',
+                    isImage,
+                    url: asset.url,
+                    downloadUrl: asset.downloadUrl || asset.url,
+                    isSvg,
+                    isMedia: asset.isMedia ?? isImage,
+                    isEditable: asset.isEditable ?? asset.editable ?? false,
+                    isViewable: asset.isViewable ?? true,
+                    thumbnail: asset.thumbnail || null,
+                    values: asset.values || { alt: null },
+                    meta: asset.meta || {},
+                    can_be_transparent: asset.can_be_transparent ?? ['avif', 'png', 'svg', 'webp'].includes(extension),
+                };
+            },
+        },
     };
 
     Statamic.$app.component('assets-fieldtype', {
@@ -459,5 +541,19 @@ function installAssetsFieldtypeTreeSelector() {
             Selector: treeSelector,
         },
         __statamicCpAssetTreeSelector: true,
+        methods: {
+            ...(originalFieldtype.methods || {}),
+            assetsSelected(selection) {
+                if (selection?.assets?.length && selection.assets.length === selection.selections?.length) {
+                    this.loading = false;
+                    this.assets = selection.assets;
+                    this.lockDynamicFolder();
+
+                    return;
+                }
+
+                originalFieldtype.methods.assetsSelected.call(this, selection);
+            },
+        },
     });
 }

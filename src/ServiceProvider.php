@@ -9,6 +9,10 @@ use Statamic\Assets\Asset;
 use Statamic\Assets\AssetFolder;
 use Statamic\Contracts\Assets\Asset as AssetContract;
 use Statamic\Contracts\Assets\AssetFolder as AssetFolderContract;
+use Statamic\Events\AssetDeleted;
+use Statamic\Events\AssetFolderDeleted;
+use Statamic\Events\AssetFolderSaved;
+use Statamic\Events\AssetSaved;
 use Statamic\Events\UserBlueprintFound;
 use Statamic\Events\UserSaving;
 use Statamic\Facades\Pattern;
@@ -22,6 +26,7 @@ use StatamicCpAssetAccess\Http\Middleware\RestrictCpAssetAccess;
 use StatamicCpAssetAccess\Policies\AssetFolderPolicy;
 use StatamicCpAssetAccess\Policies\AssetPolicy;
 use StatamicCpAssetAccess\Services\AssetNodeAccess;
+use StatamicCpAssetAccess\Support\AssetBrowserTreeCache;
 
 class ServiceProvider extends AddonServiceProvider
 {
@@ -39,6 +44,7 @@ class ServiceProvider extends AddonServiceProvider
 
     public function bootAddon(): void
     {
+        $this->configureAssetBrowserTreeCache();
         $this->configureAccessFieldManagement();
 
         $this->app->booted(function (): void {
@@ -87,6 +93,16 @@ class ServiceProvider extends AddonServiceProvider
                 return $next($payload);
             });
         });
+    }
+
+    private function configureAssetBrowserTreeCache(): void
+    {
+        Event::listen([
+            AssetSaved::class,
+            AssetDeleted::class,
+            AssetFolderSaved::class,
+            AssetFolderDeleted::class,
+        ], fn (mixed $event): int|bool => AssetBrowserTreeCache::bump());
     }
 
     private function configureAccessFieldManagement(): void

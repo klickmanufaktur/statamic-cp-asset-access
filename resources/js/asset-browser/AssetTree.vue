@@ -1,6 +1,11 @@
 <template>
     <div class="statamic-cp-tree statamic-cp-asset-browser-tree">
-        <div v-if="isSearching && !assets.length" class="statamic-cp-tree__state">Keine Treffer.</div>
+        <div v-if="hydrating" class="statamic-cp-tree__state">
+            <Icon name="loading" class="statamic-cp-asset-browser-tree__loading-icon" aria-hidden="true" />
+            Lädt...
+        </div>
+
+        <div v-else-if="isSearching && !assets.length" class="statamic-cp-tree__state">Keine Treffer.</div>
 
         <ul
             v-else
@@ -36,6 +41,7 @@
                 @toggle="toggleFolder"
                 @select-folder="$emit('select-folder', $event)"
                 @filter-folder="$emit('select-folder', $event)"
+                @refresh-folder="refreshFolderPath($event, { force: true, open: true, notify: true })"
                 @upload-folder="$emit('upload-folder', $event)"
                 @create-folder-in-folder="openCreateFolderModal"
                 @toggle-folder-selection="toggleFolderSelection"
@@ -83,6 +89,7 @@
                 @toggle="toggleFolder"
                 @select-folder="$emit('select-folder', $event)"
                 @filter-folder="$emit('select-folder', $event)"
+                @refresh-folder="refreshFolderPath($event, { force: true, open: true, notify: true })"
                 @upload-folder="$emit('upload-folder', $event)"
                 @create-folder-in-folder="openCreateFolderModal"
                 @toggle-folder-selection="toggleFolderSelection"
@@ -221,7 +228,7 @@ const FolderActionsMenu = {
         canUpload: { type: Boolean, default: false },
     },
 
-    emits: ['create', 'filter', 'run', 'upload'],
+    emits: ['create', 'filter', 'refresh', 'run', 'upload'],
 
     template: `
         <DropdownMenu v-if="dropdown">
@@ -229,6 +236,11 @@ const FolderActionsMenu = {
                 :text="isFiltered ? 'Filteransicht aufheben' : 'Filteransicht'"
                 icon="filter"
                 @click="$emit('filter')"
+            />
+            <DropdownItem
+                text="Aktualisieren"
+                icon="sync"
+                @click="$emit('refresh')"
             />
             <DropdownItem
                 v-if="canCreateFolder"
@@ -257,6 +269,11 @@ const FolderActionsMenu = {
                 :text="isFiltered ? 'Filteransicht aufheben' : 'Filteransicht'"
                 icon="filter"
                 @click="$emit('filter')"
+            />
+            <ContextItem
+                text="Aktualisieren"
+                icon="sync"
+                @click="$emit('refresh')"
             />
             <ContextItem
                 v-if="canCreateFolder"
@@ -372,7 +389,7 @@ const AssetTreeNode = {
         index: { type: Number, default: null },
     },
 
-    emits: ['toggle', 'select-folder', 'filter-folder', 'upload-folder', 'create-folder-in-folder', 'toggle-folder-selection', 'edit', 'toggle-asset', 'action-started', 'action-completed', 'drag-start', 'drag-over', 'drag-end', 'drop-on-folder', 'drop-clear'],
+    emits: ['toggle', 'select-folder', 'filter-folder', 'refresh-folder', 'upload-folder', 'create-folder-in-folder', 'toggle-folder-selection', 'edit', 'toggle-asset', 'action-started', 'action-completed', 'drag-start', 'drag-over', 'drag-end', 'drop-on-folder', 'drop-clear'],
 
     data() {
         return {
@@ -502,6 +519,13 @@ const AssetTreeNode = {
         },
 
         assetClicked(event) {
+            if (this.assetPicker) {
+                event.preventDefault();
+                event.stopPropagation();
+                this.toggleAsset(event);
+                return;
+            }
+
             if (this.isMultiSelectEvent(event)) {
                 event.preventDefault();
                 event.stopPropagation();
@@ -525,7 +549,7 @@ const AssetTreeNode = {
 
         toggleAsset(event) {
             if (this.isAsset) {
-                this.$emit('toggle-asset', { id: this.node.id, index: this.index, event });
+                this.$emit('toggle-asset', { id: this.node.id, asset: this.node, index: this.index, event });
             }
         },
 
@@ -760,6 +784,7 @@ const AssetTreeNode = {
                             :can-create-folder="node.can_create"
                             :can-upload="canUploadToFolder"
                             @filter="filterFolder"
+                            @refresh="$emit('refresh-folder', node.path)"
                             @create="$emit('create-folder-in-folder', node.path)"
                             @upload="$emit('upload-folder', node.path)"
                             @run="runAction"
@@ -774,6 +799,7 @@ const AssetTreeNode = {
                             :can-create-folder="node.can_create"
                             :can-upload="canUploadToFolder"
                             @filter="filterFolder"
+                            @refresh="$emit('refresh-folder', node.path)"
                             @create="$emit('create-folder-in-folder', node.path)"
                             @upload="$emit('upload-folder', node.path)"
                             @run="runAction"
@@ -831,6 +857,7 @@ const AssetTreeNode = {
                     @toggle="$emit('toggle', $event)"
                     @select-folder="$emit('select-folder', $event)"
                     @filter-folder="$emit('filter-folder', $event)"
+                    @refresh-folder="$emit('refresh-folder', $event)"
                     @upload-folder="$emit('upload-folder', $event)"
                     @create-folder-in-folder="$emit('create-folder-in-folder', $event)"
                     @toggle-folder-selection="$emit('toggle-folder-selection', $event)"
@@ -869,6 +896,7 @@ const AssetTreeNode = {
                     @toggle="$emit('toggle', $event)"
                     @select-folder="$emit('select-folder', $event)"
                     @filter-folder="$emit('filter-folder', $event)"
+                    @refresh-folder="$emit('refresh-folder', $event)"
                     @upload-folder="$emit('upload-folder', $event)"
                     @create-folder-in-folder="$emit('create-folder-in-folder', $event)"
                     @toggle-folder-selection="$emit('toggle-folder-selection', $event)"
@@ -1097,12 +1125,14 @@ export default {
         canUpload: { type: Boolean, default: false },
         restrictFolderNavigation: { type: Boolean, default: false },
         assetPicker: { type: Boolean, default: false },
+        preloadedFolders: { type: Object, default: null },
     },
 
-    emits: ['action-completed', 'action-started', 'edit', 'edit-asset', 'select-folder', 'create-folder', 'create-folder-in-folder', 'upload-folder', 'cancel-creating-folder', 'prevent-dragging', 'update:creatingFolderError', 'selections-updated'],
+    emits: ['action-completed', 'action-started', 'asset-data-selected', 'edit', 'edit-asset', 'select-folder', 'create-folder', 'create-folder-in-folder', 'upload-folder', 'cancel-creating-folder', 'prevent-dragging', 'refresh-listing', 'update:creatingFolderError', 'selections-updated'],
 
     data() {
         return {
+            hydrating: true,
             openIds: [],
             loadedFolders: {},
             dragging: null,
@@ -1151,15 +1181,27 @@ export default {
 
     watch: {
         path() {
+            this.hydrating = true;
             this.loadedFolders = {};
             this.dragging = null;
             this.dropTargetPath = null;
             this.selectedFolders = this.selectedFolders.filter((path) => this.pathIsWithin(path, this.path) || this.pathIsWithin(this.path, path));
+            this.openIds = this.requiredOpenIds(this.openIds);
+            if (this.shouldWaitForPreloadedFolders()) {
+                return;
+            }
             this.$nextTick(() => this.hydrateOpenFolders());
         },
 
         folders() {
+            if (this.shouldWaitForPreloadedFolders()) {
+                return;
+            }
             this.$nextTick(() => this.hydrateOpenFolders());
+        },
+
+        assets() {
+            this.emitSelectedAssetDataFromState();
         },
 
         selectedAssets: {
@@ -1167,6 +1209,25 @@ export default {
             immediate: true,
             handler(selections) {
                 this.bulkSelections.splice(0, this.bulkSelections.length, ...(selections || []));
+                this.openIds = this.requiredOpenIds(this.openIds);
+                this.emitSelectedAssetDataFromState();
+
+                if (! this.hydrating) {
+                    this.$nextTick(() => this.hydrateOpenFolders());
+                }
+            },
+        },
+
+        preloadedFolders: {
+            deep: true,
+            immediate: true,
+            handler(folders) {
+                if (folders === null) {
+                    return;
+                }
+
+                this.applyPreloadedFolders(folders);
+                this.$nextTick(() => this.hydrateOpenFolders());
             },
         },
 
@@ -1183,7 +1244,12 @@ export default {
     },
 
     mounted() {
-        this.openIds = this.restoreOpenIds();
+        const restoredOpenIds = this.assetPicker ? [] : this.restoreOpenIds();
+
+        this.openIds = this.requiredOpenIds(restoredOpenIds);
+        if (this.shouldWaitForPreloadedFolders()) {
+            return;
+        }
         this.$nextTick(() => this.hydrateOpenFolders());
     },
 
@@ -1201,6 +1267,39 @@ export default {
                 ...asset,
                 type: 'asset',
             };
+        },
+
+        applyPreloadedFolders(folders = {}) {
+            const preloadedFolders = Object.entries(folders || {}).reduce((carry, [path, folder]) => ({
+                ...carry,
+                [this.normalizePath(path)]: {
+                    loading: false,
+                    folders: (folder.folders || []).map((childFolder) => this.folderNode(childFolder)),
+                    assets: (folder.assets || []).map((asset) => this.assetNode(asset)),
+                },
+            }), {});
+
+            if (! Object.keys(preloadedFolders).length) {
+                return;
+            }
+
+            const loadedFolders = { ...this.loadedFolders };
+
+            Object.entries(preloadedFolders).forEach(([path, folder]) => {
+                if (! loadedFolders[path] || loadedFolders[path]?.loading || loadedFolders[path]?.error) {
+                    loadedFolders[path] = folder;
+                }
+            });
+
+            this.loadedFolders = loadedFolders;
+
+            this.emitSelectedAssetDataFromState();
+        },
+
+        shouldWaitForPreloadedFolders() {
+            return this.assetPicker
+                && (this.selectedAssets?.length || 0) > 0
+                && this.preloadedFolders === null;
         },
 
         mergeCreatedFolders(parentPath, folders = []) {
@@ -1240,7 +1339,7 @@ export default {
 
         async loadFolder(path, options = {}) {
             if (this.loadedFolders[path]?.loading) {
-                return;
+                return false;
             }
 
             this.loadedFolders = {
@@ -1254,6 +1353,7 @@ export default {
                 const response = await this.$axios.get(url, {
                     params: {
                         assetPicker: this.assetPicker ? 1 : undefined,
+                        refresh: options.force ? 1 : undefined,
                     },
                 });
 
@@ -1268,6 +1368,9 @@ export default {
                     ...this.loadedFolders,
                     [path]: folderData,
                 };
+                this.emitSelectedAssetDataFromState();
+
+                return true;
             } catch (error) {
                 if (options.silentForbidden && error?.response?.status === 403) {
                     this.loadedFolders = {
@@ -1275,7 +1378,7 @@ export default {
                         [path]: { loading: false, folders: [], assets: [], forbidden: true },
                     };
 
-                    return;
+                    return false;
                 }
 
                 console.error('Asset tree folder load failed', {
@@ -1290,26 +1393,74 @@ export default {
                     [path]: { loading: false, folders: [], assets: [], error: true },
                 };
                 this.$toast.error(__('Something went wrong'));
+
+                return false;
             }
         },
 
         async hydrateOpenFolders() {
             if (this.isSearching) {
+                this.hydrating = false;
                 return;
             }
 
-            const paths = this.openIds
-                .filter((id) => id.startsWith('folder:'))
-                .map((id) => id.replace(/^folder:/, ''))
-                .sort((a, b) => a.split('/').length - b.split('/').length);
+            try {
+                this.applyPreloadedFolders(this.preloadedFolders);
 
-            for (const path of paths) {
-                if (this.loadedFolders[path] && ! this.loadedFolders[path]?.error) {
-                    continue;
-                }
+                const paths = this.openIds
+                    .filter((id) => id.startsWith('folder:'))
+                    .map((id) => id.replace(/^folder:/, ''))
+                    .filter((path) => this.isHydratableOpenPath(path))
+                    .sort((a, b) => a.split('/').length - b.split('/').length);
 
-                await this.loadFolder(path, { silentForbidden: ! this.assetPicker });
+                await Promise.all(paths
+                    .filter((path) => ! this.loadedFolders[path] || this.loadedFolders[path]?.error)
+                    .map((path) => this.loadFolder(path, { silentForbidden: ! this.assetPicker })));
+            } finally {
+                this.hydrating = false;
             }
+        },
+
+        requiredOpenIds(openIds = []) {
+            return [...new Set([
+                ...openIds,
+                ...this.selectedAssetOpenIds(),
+            ])];
+        },
+
+        selectedAssetOpenIds() {
+            return this.selectedAssets
+                .flatMap((id) => this.folderOpenIdsForPath(this.assetFolder(id)))
+                .filter((id) => id !== 'folder:');
+        },
+
+        folderOpenIdsForPath(path) {
+            const segments = this.normalizePath(path).split('/').filter(Boolean);
+            const openIds = [];
+
+            for (let index = 0; index < segments.length; index++) {
+                const folderPath = segments.slice(0, index + 1).join('/');
+
+                if (folderPath !== this.normalizedPath) {
+                    openIds.push(`folder:${folderPath}`);
+                }
+            }
+
+            return openIds;
+        },
+
+        isHydratableOpenPath(path) {
+            const normalizedPath = this.normalizePath(path);
+
+            if (normalizedPath === '') {
+                return false;
+            }
+
+            if (this.normalizedPath === '') {
+                return true;
+            }
+
+            return normalizedPath === this.normalizedPath || this.pathIsWithin(normalizedPath, this.normalizedPath);
         },
 
         editAsset(id) {
@@ -1478,7 +1629,7 @@ export default {
             return visit(this.rootFolderNodes);
         },
 
-        toggleAssetSelection({ id, event }) {
+        toggleAssetSelection({ id, asset, event }) {
             let selections = [...this.selectedAssets];
             const index = selections.indexOf(id);
 
@@ -1490,7 +1641,28 @@ export default {
                 selections.push(id);
             }
 
+            if (asset) {
+                this.$emit('asset-data-selected', asset);
+            }
+
             this.$emit('selections-updated', selections);
+        },
+
+        emitSelectedAssetDataFromState() {
+            const selectedAssets = new Set(this.selectedAssets || []);
+
+            if (! selectedAssets.size) {
+                return;
+            }
+
+            [
+                ...(this.assets || []).map((asset) => this.assetNode(asset)),
+                ...Object.values(this.loadedFolders || {}).flatMap((folder) => folder.assets || []),
+            ].forEach((asset) => {
+                if (selectedAssets.has(asset.id)) {
+                    this.$emit('asset-data-selected', asset);
+                }
+            });
         },
 
         clearAssetSelections() {
@@ -1722,14 +1894,19 @@ export default {
             const force = options.force ?? false;
             const open = options.open ?? false;
             const refreshListing = options.refreshListing ?? true;
+            const notify = options.notify ?? false;
 
             this.clearFolderCache();
 
             if (refreshListing && normalizedPath === this.normalizedPath) {
-                this.$emit('action-completed');
+                this.$emit(force ? 'refresh-listing' : 'action-completed');
             }
 
             if (normalizedPath === '') {
+                if (notify) {
+                    this.$toast.success('Aktualisiert');
+                }
+
                 return;
             }
 
@@ -1742,7 +1919,11 @@ export default {
             }
 
             this.forgetLoadedFolder(normalizedPath);
-            await this.loadFolder(normalizedPath);
+            const refreshed = await this.loadFolder(normalizedPath, { force });
+
+            if (notify && refreshed) {
+                this.$toast.success('Aktualisiert');
+            }
         },
 
         actionCompleted(payload = {}) {
