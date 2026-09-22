@@ -43,6 +43,10 @@ class AssetBrowserTreeController extends CpController
             return $this->search($request, $assetContainer, $path);
         }
 
+        if ($request->filled('openPaths')) {
+            return $this->bulkFolders($request, $assetContainer);
+        }
+
         if ($isAssetPickerRequest && ! $request->filled('refresh')) {
             $cacheKey = implode(':', [
                 'cp',
@@ -331,6 +335,86 @@ class AssetBrowserTreeController extends CpController
      * @param  array<string, true>  $foldersWithAssets
      * @return array<string, mixed>
      */
+    /**
+     * Die Ordner der angezeigten Ebene, aufbereitet fuer applyPreloadedFolders()
+     * im Frontend.
+     *
+     * Wird beim Seitenaufbau ueber die Inertia-Props mitgegeben, damit der Baum
+     * sofort steht. Ohne das erscheint zuerst nur sein leerer Rahmen und die
+     * Ordner samt Symbolen und Auf-/Zuklapp-Schaltern kommen erst nach dem
+     * Nachladen dazu.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function initialFolders(AssetContainerContract $assetContainer, string $path = '/'): ?array
+    {
+        try {
+            $user = User::current();
+            $container = $assetContainer->handle();
+            $path = $this->normalizePath($path);
+
+            if (! $user || ! $this->assetAccess->canBrowsePath($user, $container, $path)) {
+                return null;
+            }
+
+            $sort = $assetContainer->sortField();
+            $order = $assetContainer->sortDirection() === 'desc' ? 'desc' : 'asc';
+
+            return [
+                $path => $this->folderContents(
+                    $assetContainer,
+                    $path,
+                    $this->foldersWithChildFolders($assetContainer, $path, false),
+                    $this->foldersWithAssets($assetContainer, $path, false),
+                    $sort,
+                    $order
+                ),
+            ];
+        } catch (\Throwable $e) {
+            report($e);
+
+            return null;
+        }
+    }
+
+    /**
+     * Liefert mehrere Ordner in einer Antwort.
+     *
+     * Der Baum kennt beim Aufbau die zuletzt geoeffneten Ordner aus dem
+     * localStorage und hat sie bisher einzeln nachgeladen. Bei sieben offenen
+     * Ordnern waren das sieben parallele Requests, die sich gegenseitig
+     * ausgebremst haben, waehrend der Baum solange hinter der Ladeanzeige lag.
+     *
+     * Das Format entspricht dem, was applyPreloadedFolders() im Frontend
+     * erwartet, also je Pfad { loading, folders, assets }.
+     */
+    private function bulkFolders(Request $request, AssetContainerContract $assetContainer): JsonResponse
+    {
+        $user = User::current();
+        $container = $assetContainer->handle();
+        $sort = OrderBy::column($request->string('sort')->toString()) ?: $assetContainer->sortField();
+        $order = $request->string('order')->toString() === 'desc' ? 'desc' : 'asc';
+
+        $folders = collect(Arr::wrap($request->input('openPaths')))
+            ->filter(fn (mixed $path): bool => is_string($path))
+            ->map(fn (string $path): string => $this->normalizePath($path))
+            ->unique()
+            ->filter(fn (string $path): bool => $this->assetAccess->canBrowsePath($user, $container, $path))
+            ->mapWithKeys(fn (string $path): array => [
+                $path => $this->folderContents(
+                    $assetContainer,
+                    $path,
+                    $this->foldersWithChildFolders($assetContainer, $path, false),
+                    $this->foldersWithAssets($assetContainer, $path, false),
+                    $sort,
+                    $order
+                ),
+            ])
+            ->all();
+
+        return response()->json(['folders' => $folders]);
+    }
+
     private function folderContents(AssetContainerContract $assetContainer, string $path, array $foldersWithChildFolders, array $foldersWithAssets, string $sort, string $order): array
     {
         $folder = $assetContainer->assetFolder($this->assetFolderPath($path));

@@ -37,6 +37,7 @@ export function installAssetBrowserTreeMode() {
                             <Listing
                                 ref="listing"
                                 :url="requestUrl"
+                                :initial-response="initialResponse"
                                 :columns="columns"
                                 :sort-column="sortColumn"
                                 :sort-direction="sortDirection"
@@ -95,9 +96,9 @@ export function installAssetBrowserTreeMode() {
                                             <Button v-if="canCreateFolders" :text="__('Create Folder')" icon="folder-add" @click="startCreatingFolder" />
 
                                             <ToggleGroup :model-value="mode" @update:model-value="modeChanged">
+                                                <ToggleItem icon="tree-expand" value="tree" aria-label="Tree" v-tooltip="'Tree'" />
                                                 <ToggleItem icon="layout-grid" value="grid" :aria-label="__('Grid')" v-tooltip="__('Grid')" />
                                                 <ToggleItem icon="layout-list" value="table" :aria-label="__('List')" v-tooltip="__('List')" />
-                                                <ToggleItem icon="tree-expand" value="tree" aria-label="Tree" v-tooltip="'Tree'" />
                                             </ToggleGroup>
                                         </Header>
 
@@ -283,6 +284,11 @@ export function installAssetBrowserTreeMode() {
                     assetTreeRefreshKey: null,
                 };
             },
+            mounted() {
+                if (! this.getPreference('mode')) {
+                    this.mode = 'tree';
+                }
+            },
             methods: {
                 encodeTreePath(path) {
                     return String(path || '')
@@ -438,9 +444,9 @@ function installAssetsFieldtypeTreeSelector() {
                                         <Button v-if="canCreateFolders" :text="__('Create Folder')" icon="folder-add" @click="startCreatingFolder" />
 
                                         <ToggleGroup :model-value="mode" @update:model-value="modeChanged">
+                                            <ToggleItem icon="tree-expand" value="tree" aria-label="Tree" v-tooltip="'Tree'" />
                                             <ToggleItem icon="layout-grid" value="grid" :aria-label="__('Grid')" v-tooltip="__('Grid')" />
                                             <ToggleItem icon="layout-list" value="table" :aria-label="__('List')" v-tooltip="__('List')" />
-                                            <ToggleItem icon="tree-expand" value="tree" aria-label="Tree" v-tooltip="'Tree'" />
                                         </ToggleGroup>
                                     </div>
                                 </template>

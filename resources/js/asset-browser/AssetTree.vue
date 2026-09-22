@@ -1,6 +1,14 @@
 <template>
     <div class="statamic-cp-tree statamic-cp-asset-browser-tree">
-        <div v-if="hydrating" class="statamic-cp-tree__state">
+        <!--
+            Die Ladeanzeige erscheint nur, solange ueberhaupt keine Ordner
+            vorliegen. Stehen die Wurzelknoten bereits fest, wird der Baum sofort
+            gezeigt und das Nachladen der geoeffneten Unterordner laeuft im
+            Hintergrund. Ohne das blendet hydrating den kompletten Baum aus,
+            wodurch Ordner samt Symbolen und Auf-/Zuklapp-Schaltern erst
+            verzoegert erscheinen.
+        -->
+        <div v-if="hydrating && !rootFolderNodes.length" class="statamic-cp-tree__state">
             <Icon name="loading" class="statamic-cp-asset-browser-tree__loading-icon" aria-hidden="true" />
             Lädt...
         </div>
@@ -1398,6 +1406,77 @@ export default {
             }
         },
 
+        /**
+         * Holt mehrere Ordner in einer Anfrage und uebernimmt sie in den
+         * Zustand. Gibt false zurueck, wenn das nicht geklappt hat, dann
+         * greift der bisherige Weg mit einzelnen Anfragen.
+         *
+         * @param {string[]} pfade
+         * @returns {Promise<boolean>}
+         */
+        async loadFoldersInBulk(pfade) {
+            // Wie loadFolder() die Pfade vorab als ladend markieren. Sonst
+            // stossen die Watcher, die hydrateOpenFolders() mehrfach aufrufen,
+            // jedes Mal einen weiteren Sammelrequest an.
+            this.loadedFolders = {
+                ...this.loadedFolders,
+                ...Object.fromEntries(pfade.map((pfad) => [pfad, { loading: true, folders: [], assets: [] }])),
+            };
+
+            try {
+                const url = cp_url(`api/asset-browser-tree/${this.container.id}`).replace(/\/$/, '');
+                const response = await this.$axios.get(url, {
+                    params: {
+                        openPaths: pfade,
+                        assetPicker: this.assetPicker ? 1 : undefined,
+                    },
+                });
+
+                const folders = response.data?.folders;
+
+                if (! folders || ! Object.keys(folders).length) {
+                    this.vergesseFolder(pfade);
+
+                    return false;
+                }
+
+                this.applyPreloadedFolders(folders);
+
+                // Pfade, die der Server nicht geliefert hat (etwa wegen
+                // fehlender Berechtigung), einzeln nachziehen.
+                const fehlend = pfade.filter((pfad) => this.loadedFolders[pfad]?.loading);
+
+                if (fehlend.length) {
+                    this.vergesseFolder(fehlend);
+                    await Promise.all(fehlend.map((pfad) => this.loadFolder(pfad, { silentForbidden: ! this.assetPicker })));
+                }
+
+                return true;
+            } catch (error) {
+                this.vergesseFolder(pfade);
+
+                return false;
+            }
+        },
+
+        /**
+         * Entfernt die Lademarkierung wieder, damit die Pfade erneut geladen
+         * werden koennen.
+         *
+         * @param {string[]} pfade
+         */
+        vergesseFolder(pfade) {
+            const loadedFolders = { ...this.loadedFolders };
+
+            pfade.forEach((pfad) => {
+                if (loadedFolders[pfad]?.loading) {
+                    delete loadedFolders[pfad];
+                }
+            });
+
+            this.loadedFolders = loadedFolders;
+        },
+
         async hydrateOpenFolders() {
             if (this.isSearching) {
                 this.hydrating = false;
@@ -1413,9 +1492,16 @@ export default {
                     .filter((path) => this.isHydratableOpenPath(path))
                     .sort((a, b) => a.split('/').length - b.split('/').length);
 
-                await Promise.all(paths
-                    .filter((path) => ! this.loadedFolders[path] || this.loadedFolders[path]?.error)
-                    .map((path) => this.loadFolder(path, { silentForbidden: ! this.assetPicker })));
+                const offen = paths.filter((path) => ! this.loadedFolders[path] || this.loadedFolders[path]?.error);
+
+                // Mehrere Ordner in einer Anfrage holen. Einzeln waren das bei
+                // sieben geoeffneten Ordnern sieben parallele Requests, die
+                // sich gegenseitig ausgebremst haben.
+                if (offen.length > 1 && await this.loadFoldersInBulk(offen)) {
+                    return;
+                }
+
+                await Promise.all(offen.map((path) => this.loadFolder(path, { silentForbidden: ! this.assetPicker })));
             } finally {
                 this.hydrating = false;
             }
